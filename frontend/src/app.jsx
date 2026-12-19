@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from "react";
-import { client } from "./api";
+import { ACCESS_TOKEN_KEY, client } from "./api";
 import Workspace from "./workspace";
 import { Icon, PasswordField } from "./ui";
 
@@ -8,7 +8,9 @@ const authApi = client();
 export default function App() {
   const [user, setUser] = useState(null);
   const activeUser = useRef(null);
-  const [restoreState, setRestoreState] = useState("loading");
+  const [restoreState, setRestoreState] = useState(() =>
+    window.sessionStorage.getItem(ACCESS_TOKEN_KEY) ? "loading" : "ready",
+  );
   const [error, setError] = useState(""),
     [notice, setNotice] = useState("");
   const [busy, setBusy] = useState(false),
@@ -31,6 +33,8 @@ export default function App() {
       })
       .catch((e) => {
         if (!active) return;
+        if (e.status === 401)
+          window.sessionStorage.removeItem(ACCESS_TOKEN_KEY);
         setRestoreState(e.status === 401 ? "ready" : "failed");
       });
     return () => {
@@ -39,9 +43,9 @@ export default function App() {
   }, [restoreState]);
 
   const api = client({
-    userId: user?.id,
     onExpired: () => {
       if (!user || activeUser.current !== user) return;
+      window.sessionStorage.removeItem(ACCESS_TOKEN_KEY);
       updateUser(null);
       setError("");
       setNotice("Phiên đăng nhập không còn hợp lệ. Vui lòng đăng nhập lại.");
@@ -56,10 +60,11 @@ export default function App() {
     const f = new FormData(event.currentTarget);
     try {
       if (!user) {
-        await authApi("/auth/login", "POST", {
+        const result = await authApi("/auth/login", "POST", {
           email: f.get("email"),
           password: f.get("password"),
         });
+        window.sessionStorage.setItem(ACCESS_TOKEN_KEY, result.access_token);
         setRestoreState("loading");
       } else {
         await api("/auth/password", "PUT", {
@@ -67,6 +72,7 @@ export default function App() {
           new_password: f.get("new"),
           confirm_password: f.get("confirm"),
         });
+        window.sessionStorage.removeItem(ACCESS_TOKEN_KEY);
         updateUser(null);
         setNotice("Đã đổi mật khẩu. Vui lòng đăng nhập lại.");
       }
@@ -86,6 +92,7 @@ export default function App() {
         throw new Error("Chưa đăng xuất được. Vui lòng thử lại.");
       message = e.message;
     }
+    window.sessionStorage.removeItem(ACCESS_TOKEN_KEY);
     updateUser(null);
     setError("");
     setNotice(message);

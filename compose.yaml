@@ -1,6 +1,8 @@
 services:
   db:
     image: mysql:8.4
+    ports:
+      - "127.0.0.1:3307:3306"
     environment:
       MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD:?Run scripts/setup_env.py}
       MYSQL_DATABASE: httt10

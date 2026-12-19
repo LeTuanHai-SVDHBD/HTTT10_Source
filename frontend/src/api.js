@@ -1,11 +1,13 @@
-export function client({ userId, onExpired } = {}) {
+export const ACCESS_TOKEN_KEY = "httt10_access_token";
+
+export function client({ onExpired } = {}) {
   return async (path, method = "GET", body, options = {}) => {
+    const token = window.sessionStorage.getItem(ACCESS_TOKEN_KEY);
     const response = await fetch("/api/v1" + path, {
       method,
-      credentials: "same-origin",
+      credentials: "omit",
       headers: {
-        "X-HTTT10-Web": "1",
-        ...(userId ? { "X-HTTT10-User": userId } : {}),
+        ...(token ? { Authorization: "Bearer " + token } : {}),
         ...(body && !(body instanceof FormData)
           ? { "Content-Type": "application/json" }
           : {}),
