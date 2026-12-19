@@ -1,12 +1,16 @@
-export function client(token, onExpired) {
+export const ACCESS_TOKEN_KEY = "httt10_access_token";
+
+export function client({ onExpired } = {}) {
   return async (path, method = "GET", body, options = {}) => {
+    const token = window.sessionStorage.getItem(ACCESS_TOKEN_KEY);
     const response = await fetch("/api/v1" + path, {
       method,
+      credentials: "omit",
       headers: {
+        ...(token ? { Authorization: "Bearer " + token } : {}),
         ...(body && !(body instanceof FormData)
           ? { "Content-Type": "application/json" }
           : {}),
-        ...(token ? { Authorization: "Bearer " + token } : {}),
         ...(options.key ? { "Idempotency-Key": options.key } : {}),
       },
       ...(body
@@ -20,7 +24,7 @@ export function client(token, onExpired) {
           ? await response.blob()
           : await response.json().catch(() => null);
     if (!response.ok) {
-      if (response.status === 401 && token) onExpired();
+      if (response.status === 401) onExpired?.();
       const fields = data?.error?.field_errors
         ?.map((f) => f.path.replace(/^body\./, ""))
         .join(", ");

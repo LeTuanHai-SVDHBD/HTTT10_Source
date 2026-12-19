@@ -68,7 +68,7 @@ fs.mkdirSync(cache, { recursive: true });
 buildSync({
   stdin: {
     contents:
-      'export {Dialog,PasswordField,useSmallScreen} from "./ui.jsx"; export {default as Workspace} from "./workspace.jsx"; export {default as UsageReport} from "./reports.jsx";',
+      'export {Dialog,PasswordField,useSmallScreen} from "./ui.jsx"; export {client,ACCESS_TOKEN_KEY} from "./api.js"; export {default as App} from "./app.jsx"; export {default as Workspace} from "./workspace.jsx"; export {default as UsageReport} from "./reports.jsx";',
     resolveDir: path.resolve(__dirname, "../src"),
     sourcefile: "ui-test-entry.jsx",
   },
@@ -82,6 +82,9 @@ const {
   Dialog,
   PasswordField,
   useSmallScreen,
+  client,
+  ACCESS_TOKEN_KEY,
+  App,
   Workspace,
   UsageReport,
 } = require(path.join(cache, "components.cjs"));
@@ -95,6 +98,7 @@ const setWidth = (value) => {
 beforeEach(() => {
   document.body.innerHTML = '<div id="root"></div>';
   document.body.style.overflow = "";
+  window.sessionStorage.clear();
   width = 1280;
   window.history.replaceState({}, "", "/");
 });
@@ -300,6 +304,134 @@ async function workspaceApi(path) {
         ])
       : page([]);
 }
+
+test("Reload restores the tab session and logout ends it", async (t) => {
+  let signedIn = false;
+  let logoutAvailable = false;
+  const sessionToken = "employee-a-tab-token";
+  const fetch = t.mock.method(globalThis, "fetch", async (url, options) => {
+    assert.equal(options.credentials, "omit");
+    assert.equal(options.headers["X-HTTT10-Web"], undefined);
+    assert.equal(options.headers["X-HTTT10-User"], undefined);
+    const path = url.replace(/^\/api\/v1/, "");
+    if (path === "/auth/login") {
+      signedIn = true;
+      assert.equal(options.headers.Authorization, undefined);
+      return Response.json({
+        access_token: sessionToken,
+        token_type: "bearer",
+        expires_in: 1800,
+        must_change_password: false,
+      });
+    }
+    assert.equal(
+      options.headers.Authorization,
+      "Bearer " + sessionToken,
+    );
+    if (!signedIn) return Response.json({}, { status: 401 });
+    if (path === "/auth/me") return Response.json(account);
+    if (path === "/auth/logout") {
+      if (!logoutAvailable) return Response.json({}, { status: 503 });
+      signedIn = false;
+      return new Response(null, { status: 204 });
+    }
+    return Response.json(await workspaceApi(path));
+  });
+
+  const initial = renderUI(h(App));
+  await screen.findByRole("heading", { name: "Đăng nhập" });
+  fireEvent.change(screen.getByLabelText("Email nội bộ"), {
+    target: { value: "nv01@example.com" },
+  });
+  fireEvent.change(screen.getByLabelText("Mật khẩu", { exact: true }), {
+    target: { value: "Example-Only-Test" },
+  });
+  fireEvent.click(screen.getByRole("button", { name: "Đăng nhập" }));
+  await screen.findByText(account.full_name);
+  assert.equal(window.sessionStorage.getItem(ACCESS_TOKEN_KEY), sessionToken);
+
+  initial.unmount();
+  document.body.innerHTML = '<div id="root"></div>';
+  const reloaded = renderUI(h(App));
+  await screen.findByText(account.full_name);
+  assert.equal(
+    fetch.mock.calls.filter(({ arguments: [url] }) => url.endsWith("/auth/login")).length,
+    1,
+  );
+  await user().click(screen.getByRole("button", { name: "Đăng xuất" }));
+  await screen.findByText("Chưa đăng xuất được. Vui lòng thử lại.");
+  assert.ok(screen.getByText(account.full_name));
+
+  logoutAvailable = true;
+  await user().click(screen.getByRole("button", { name: "Đăng xuất" }));
+  await screen.findByText("Đã đăng xuất.");
+  assert.equal(window.sessionStorage.getItem(ACCESS_TOKEN_KEY), null);
+  reloaded.unmount();
+  document.body.innerHTML = '<div id="root"></div>';
+  renderUI(h(App));
+  await screen.findByRole("heading", { name: "Đăng nhập" });
+});
+
+test("Each tab sends only the bearer token in its own session storage", async (t) => {
+  const tabA = new JSDOM("", { url: "http://localhost/" });
+  const tabB = new JSDOM("", { url: "http://localhost/" });
+  tabA.window.sessionStorage.setItem(ACCESS_TOKEN_KEY, "admin-tab-token");
+  tabB.window.sessionStorage.setItem(ACCESS_TOKEN_KEY, "employee-tab-token");
+  const originalWindow = globalThis.window;
+  const requests = [];
+  t.mock.method(globalThis, "fetch", async (url, options) => {
+    requests.push({ url, options });
+    return Response.json(account);
+  });
+  try {
+    globalThis.window = tabA.window;
+    await client()("/auth/me");
+    globalThis.window = tabB.window;
+    await client()("/auth/me");
+  } finally {
+    globalThis.window = originalWindow;
+    tabA.window.close();
+    tabB.window.close();
+  }
+  assert.deepEqual(
+    requests.map(({ options }) => options.headers.Authorization),
+    ["Bearer admin-tab-token", "Bearer employee-tab-token"],
+  );
+  assert.ok(
+    requests.every(
+      ({ options }) =>
+        options.credentials === "omit" &&
+        options.headers["X-HTTT10-Web"] === undefined &&
+        options.headers["X-HTTT10-User"] === undefined,
+    ),
+  );
+});
+
+test("An invalid tab token is cleared before showing login", async (t) => {
+  window.sessionStorage.setItem(ACCESS_TOKEN_KEY, "expired-token");
+  t.mock.method(globalThis, "fetch", async () =>
+    Response.json({}, { status: 401 }),
+  );
+  renderUI(h(App));
+  await screen.findByRole("heading", { name: "Đăng nhập" });
+  assert.equal(window.sessionStorage.getItem(ACCESS_TOKEN_KEY), null);
+});
+
+test("A temporary session check failure can be retried", async (t) => {
+  let available = false;
+  window.sessionStorage.setItem(ACCESS_TOKEN_KEY, "retry-token");
+  t.mock.method(globalThis, "fetch", async (url) => {
+    if (url.endsWith("/auth/me"))
+      return available ? Response.json(account) : Response.json({}, { status: 503 });
+    return Response.json(page([]));
+  });
+  renderUI(h(App));
+  await screen.findByText("Không kiểm tra được phiên đăng nhập.");
+  assert.equal(screen.queryByRole("heading", { name: "Đăng nhập" }), null);
+  available = true;
+  await user().click(screen.getByRole("button", { name: "Thử lại" }));
+  await screen.findByText(account.full_name);
+});
 
 test("Mobile menu supports navigation, closes after choosing a page and unlocks content", async () => {
   width = 390;
